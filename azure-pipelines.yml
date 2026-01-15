@@ -1,0 +1,112 @@
+trigger: none
+pool: Ashu-pool
+stages:
+- stage: Software_Composition_Analysis
+  jobs:
+  - job: SCA_Scanning
+    steps:
+    - task: PowerShell@2
+      displayName: Retire.js Scan
+      inputs:
+        targetType: 'inline'
+        script: |
+          npm install -g retire
+          npm install
+          retire --exitwith 0
+
+- stage: Static_Application_Security_Test
+  dependsOn: Software_Composition_Analysis
+  jobs:
+  - job: Sonarqube_Scanning
+    steps:
+    - task: SonarQubePrepare@8
+      inputs:
+        SonarQube: 'java-svc'
+        scannerMode: 'cli'
+        configMode: 'manual'
+        cliProjectKey: 'java_App_JavaLoginPracticeApp.git_ef7fdef5-867a-488a-813f-015b637e066e'
+        cliProjectName: 'JavaLoginPracticeApp.git'
+        cliSources: '.'
+
+    - task: SonarQubeAnalyze@8
+      inputs:
+        jdkversion: 'JAVA_HOME_17_X64'
+
+    - task: SonarQubePublish@8
+      inputs:
+        pollingTimeoutSec: '300'
+
+- stage: Qualitycheck_Linting
+  dependsOn: Static_Application_Security_Test
+  jobs:
+  - job: Linting
+    steps:
+
+    - task: PowerShell@2
+      displayName: "Run YAML lint"
+      continueOnError: true
+      inputs:
+        targetType: 'inline'
+        script: |
+          python -m pip install --user yamllint
+          python -m yamllint $(System.DefaultWorkingDirectory)     
+ 
+- stage: Build_App
+  dependsOn: Qualitycheck_Linting
+  jobs: 
+  - job: 
+    steps:
+  
+
+    - task: Maven@4
+      inputs:
+        mavenPomFile: 'pom.xml'
+        goals: 'clean package'
+        publishJUnitResults: true
+        testResultsFiles: '**/surefire-reports/TEST-*.xml'
+        javaHomeOption: 'JDKVersion'
+        jdkVersionOption: '1.21'
+        mavenVersionOption: 'Default'
+        mavenAuthenticateFeed: false
+        effectivePomSkip: false
+        sonarQubeRunAnalysis: false
+
+    - task: PublishBuildArtifacts@1
+      inputs:
+        PathtoPublish: '$(System.DefaultWorkingDirectory)/target'
+        ArtifactName: 'HOLO'
+        publishLocation: 'Container'
+        
+- stage: Deploy_To_Tomcat
+  displayName: Deploy WAR to Tomcat
+
+  dependsOn: Build_App
+  jobs:
+  - job: Tomcat_Deployment
+    displayName: Deploy on VM Tomcat
+    steps:
+    - task: DownloadBuildArtifacts@0
+      displayName: Download WAR Artifact
+      inputs:
+              buildType: 'current'
+              downloadType: 'single'
+              artifactName: 'HOLO'
+              downloadPath: '$(Pipeline.Workspace)'  
+        
+
+    - task: CopyFilesOverSSH@0
+      inputs:
+        sshEndpoint: 'Java'
+        sourceFolder: '$(Pipeline.Workspace)/HOLO'
+        contents: '*.war'
+        targetFolder: '/home/adminuser/'
+
+        
+    - task: SSH@0
+      inputs:
+        sshEndpoint: 'Java'
+        runOptions: 'commands'
+        commands: |
+         sudo cp /home/adminuser/*.war /opt/tomcat/webapps/
+         sudo systemctl restart tomcat
+        readyTimeout: '20000'
